@@ -104,15 +104,15 @@ def col_num(s: str) -> int:
 
 def _shift_inblock_refs(formula: str, blk_col_start: int, tmpl_col_start: int) -> str:
     """
-    ปรับสูตรจาก Block N → Template:
-    - อ้างอิงที่อยู่ในช่วง Block N (blk_col_start..blk_col_start+11)
-      → shift ไปยัง Template col ที่ตรงกัน
-    - อ้างอิงนอก Block (เช่น col G) → คงเดิม
+    ปรับสูตรจาก Block N → Template (undo PASTE_NORMAL shift):
+    - PASTE_NORMAL ขยับ relative col refs ทุกตัว +offset เสมอ (ไม่ใช่แค่ in-block)
+      เช่น template มี =G40 → block มี =T40 (G+13=T) → ต้อง unshift กลับเป็น =G40
+    - shift relative col refs ทุกตัว (ไม่มี $) ด้วย shift = tmpl_col_start - blk_col_start
+    - absolute col refs (มี $ นำหน้า) → PASTE_NORMAL ไม่ขยับ → คงเดิม
     - $ anchor บน col/row ยังคงอยู่
     """
     if not isinstance(formula, str) or not formula.startswith('='):
         return formula
-    blk_col_end = blk_col_start + 11
     shift = tmpl_col_start - blk_col_start   # ค่าติดลบ (template อยู่ซ้าย block)
 
     def _replace(m):
@@ -120,11 +120,10 @@ def _shift_inblock_refs(formula: str, blk_col_start: int, tmpl_col_start: int) -
         letters    = m.group(2)   # ตัวอักษรคอลัมน์ เช่น 'EN'
         dollar_row = m.group(3)   # '$' หรือ ''
         digits     = m.group(4)   # เลขแถว
-        cn = col_num(letters)
-        if blk_col_start <= cn <= blk_col_end:
-            new_cn = cn + shift
-            return f"{dollar_col}{col_letter(new_cn)}{dollar_row}{digits}"
-        return m.group(0)   # ไม่เปลี่ยน
+        if not dollar_col:        # relative col → shift กลับ (undo PASTE_NORMAL)
+            new_cn = col_num(letters) + shift
+            return f"{col_letter(new_cn)}{dollar_row}{digits}"
+        return m.group(0)         # absolute col ($) → PASTE_NORMAL ไม่ขยับ → คงเดิม
 
     # match: [$][A-Z]+[$][0-9]+  — ครอบคลุมทั้ง relative/absolute ref
     return re.sub(r'(\$?)([A-Z]+)(\$?)(\d+)', _replace, formula)
@@ -295,9 +294,10 @@ def _sync_template_from_latest_block(ss, ws_map: dict, pairs: list,
     TMPL_COL7_ABS   = 20   # col T (1-indexed) = template col 7
 
     ROW_START       = 38
-    ROW_END         = 90
+    ROW_END         = 100
 
-    SPECIAL_ROWS    = {39, 44, 45, 49, 50}  # แถวที่ใช้ =G{row} ที่ template col T
+    SPECIAL_ROWS_G   = {39}      # template col 7 → ใช้ =G{row} คงที่
+    SPECIAL_ROWS_VAL = {44, 45}  # template col 7 → คัดลอกเป็นค่านิ่งจาก Block N
 
     def _blk_col(n, off):
         return BLOCK_FIRST_COL + (n - 1) * BLOCK_WIDTH + off
@@ -329,25 +329,33 @@ def _sync_template_from_latest_block(ss, ws_map: dict, pairs: list,
             # คอลัมน์เริ่มต้นของ Block N (1-indexed)
             blk_col_start = BLOCK_FIRST_COL + (latest_block - 1) * BLOCK_WIDTH
 
-            # 2. อ่านสูตรจาก Block N — ใช้ API โดยตรง (valueRenderOption=FORMULA)
+            # 2. อ่านสูตรจาก Block N (FORMULA) + ค่านิ่งสำหรับแถว 44-45
             src_rng = (f"{col_letter(blk_col_start)}{ROW_START}:"
                        f"{col_letter(blk_col_start + 11)}{ROW_END}")
             raw = _sheets_retry(_ws_get_formulas, ws, src_rng)
+            raw_vals = _sheets_retry(ws.get, src_rng)  # values สำหรับแถวที่ต้องการค่านิ่ง
 
             # 3. สร้าง 2D array → เขียนลง Template ทีเดียว
-            #    สูตรถูก paste ตรงๆ ไม่มีการ shift reference
             tmpl_data = []
             for row_i in range(ROW_END - ROW_START + 1):
                 row_num = ROW_START + row_i
                 src_row = raw[row_i] if row_i < len(raw) else []
+                val_row = raw_vals[row_i] if row_i < len(raw_vals) else []
                 tmpl_row = []
                 for col_i in range(12):
-                    if col_i == BLOCK_COL7_OFF and row_num in SPECIAL_ROWS:
-                        # template col 7 (col T) แถวพิเศษ → ใช้ =G{row} คงที่
+                    if col_i == BLOCK_COL7_OFF and row_num in SPECIAL_ROWS_G:
+                        # แถว 39 → ใช้ =G{row} คงที่เสมอ
                         tmpl_row.append(f"=G{row_num}")
+                    elif col_i == BLOCK_COL7_OFF and row_num in SPECIAL_ROWS_VAL:
+                        # แถว 44-45 → คัดลอกเป็นค่านิ่งจาก Block N
+                        v = val_row[col_i] if col_i < len(val_row) else ""
+                        try:
+                            tmpl_row.append(float(v.replace(",", "")) if isinstance(v, str) else (v or 0))
+                        except (ValueError, AttributeError):
+                            tmpl_row.append(v)
                     else:
                         raw_val = src_row[col_i] if col_i < len(src_row) else ""
-                        # ปรับ ref ที่อยู่ในช่วง Block → Template; ref นอก Block คงเดิม
+                        # undo PASTE_NORMAL shift: shift relative refs กลับ → Template
                         tmpl_row.append(
                             _shift_inblock_refs(raw_val, blk_col_start, TMPL_COL_START)
                         )
