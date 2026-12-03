@@ -285,9 +285,9 @@ def _sync_template_from_latest_block(ss, ws_map: dict, pairs: list,
     """
     BLOCK_FIRST_COL = 27
     BLOCK_WIDTH     = 13
-    BLOCK_COL7_OFF  = 6     # 0-indexed → template col 7 (col T) แถวพิเศษ
-    BLOCK_COL10_OFF = 9     # 0-indexed → ใช้ตรวจหา latest block
-    ROW_SALARY      = 56    # แถวที่ตรวจหา latest block
+    BLOCK_COL7_OFF   = 6   # 0-indexed → template col 7 (col T) แถวพิเศษ
+    BLOCK_COL_LAST   = 12  # 0-indexed → คอลัมน์สุดท้ายของ Block (ใช้ detect เดือน/ปี)
+    ROW_DETECT       = 1   # แถวที่เก็บเดือน/ปีของ Block
 
     # Template area: col N (14) ถึง col Y (25) — 12 คอลัมน์
     TMPL_COL_START  = 14   # 1-indexed
@@ -312,12 +312,12 @@ def _sync_template_from_latest_block(ss, ws_map: dict, pairs: list,
         if ws is None:
             continue
         try:
-            # 1. หา latest_block จาก row 56
-            row56 = _sheets_retry(ws.row_values, ROW_SALARY)
+            # 1. หา latest_block จาก row 1 คอลัมน์สุดท้ายของแต่ละ Block (เดือน/ปี)
+            row1 = _sheets_retry(ws.row_values, ROW_DETECT)
             latest_block = 0
             for b in range(1, 121):
-                idx0 = _blk_col(b, BLOCK_COL10_OFF) - 1
-                if idx0 >= len(row56) or not str(row56[idx0]).strip():
+                idx0 = _blk_col(b, BLOCK_COL_LAST) - 1
+                if idx0 >= len(row1) or not str(row1[idx0]).strip():
                     latest_block = b - 1
                     break
             else:
