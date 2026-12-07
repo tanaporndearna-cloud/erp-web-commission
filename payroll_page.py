@@ -328,43 +328,57 @@ def _sync_template_from_latest_block(ss, ws_map: dict, pairs: list,
 
             # คอลัมน์เริ่มต้นของ Block N (1-indexed)
             blk_col_start = BLOCK_FIRST_COL + (latest_block - 1) * BLOCK_WIDTH
+            sheet_id = ws.id
 
-            # 2. อ่านสูตรจาก Block N (FORMULA) + ค่านิ่งสำหรับแถว 44-45
-            src_rng = (f"{col_letter(blk_col_start)}{ROW_START}:"
-                       f"{col_letter(blk_col_start + 11)}{ROW_END}")
-            raw = _sheets_retry(_ws_get_formulas, ws, src_rng)
-            raw_vals = _sheets_retry(ws.get, src_rng)  # values สำหรับแถวที่ต้องการค่านิ่ง
+            # 2. copyPaste Block N → Template (เหมือน Ctrl+C/V, Sheets จัดการ ref shift เอง)
+            src_gc = {
+                "sheetId": sheet_id,
+                "startRowIndex": ROW_START - 1,
+                "endRowIndex": ROW_END,
+                "startColumnIndex": blk_col_start - 1,
+                "endColumnIndex": blk_col_start + 11,
+            }
+            dst_gc = {
+                "sheetId": sheet_id,
+                "startRowIndex": ROW_START - 1,
+                "endRowIndex": ROW_END,
+                "startColumnIndex": TMPL_COL_START - 1,
+                "endColumnIndex": TMPL_COL_START + 11,
+            }
+            _sheets_retry(ws.spreadsheet.batch_update, {"requests": [{
+                "copyPaste": {
+                    "source": src_gc,
+                    "destination": dst_gc,
+                    "pasteType": "PASTE_NORMAL",
+                    "pasteOrientation": "NORMAL",
+                }
+            }]})
 
-            # 3. สร้าง 2D array → เขียนลง Template ทีเดียว
-            tmpl_data = []
-            for row_i in range(ROW_END - ROW_START + 1):
-                row_num = ROW_START + row_i
-                src_row = raw[row_i] if row_i < len(raw) else []
-                val_row = raw_vals[row_i] if row_i < len(raw_vals) else []
-                tmpl_row = []
-                for col_i in range(12):
-                    if col_i == BLOCK_COL7_OFF and row_num in SPECIAL_ROWS_G:
-                        # แถว 39 → ใช้ =G{row} คงที่เสมอ
-                        tmpl_row.append(f"=G{row_num}")
-                    elif col_i == BLOCK_COL7_OFF and row_num in SPECIAL_ROWS_VAL:
-                        # แถว 44-45 → คัดลอกเป็นค่านิ่งจาก Block N
-                        v = val_row[col_i] if col_i < len(val_row) else ""
-                        try:
-                            tmpl_row.append(float(v.replace(",", "")) if isinstance(v, str) else (v or 0))
-                        except (ValueError, AttributeError):
-                            tmpl_row.append(v)
-                    else:
-                        raw_val = src_row[col_i] if col_i < len(src_row) else ""
-                        # undo PASTE_NORMAL shift: shift relative refs กลับ → Template
-                        tmpl_row.append(
-                            _shift_inblock_refs(raw_val, blk_col_start, TMPL_COL_START)
-                        )
-                tmpl_data.append(tmpl_row)
+            # 3. แถวพิเศษ: เขียนทับหลัง copyPaste
+            #    แถว 39 col 7 → =G39 เสมอ
+            #    แถว 44-45 col 7 → ค่านิ่งจาก Block N
+            special_col_blk = col_letter(blk_col_start + BLOCK_COL7_OFF)
+            special_col_tmpl = col_letter(TMPL_COL_START + BLOCK_COL7_OFF)
 
-            tmpl_rng = (f"{col_letter(TMPL_COL_START)}{ROW_START}:"
-                        f"{col_letter(TMPL_COL_START + 11)}{ROW_END}")
-            _sheets_retry(ws.update, tmpl_rng, tmpl_data,
+            # แถว 39 → =G39
+            _sheets_retry(ws.update, f"{special_col_tmpl}39", [["=G39"]],
                           value_input_option="USER_ENTERED")
+
+            # แถว 44-45 → ค่านิ่งจาก Block N
+            val_4445 = _sheets_retry(ws.get_values,
+                                     f"{special_col_blk}44:{special_col_blk}45")
+            static_4445 = []
+            for row in (val_4445 or []):
+                v = row[0] if row else ""
+                try:
+                    static_4445.append([float(str(v).replace(",", ""))])
+                except (ValueError, AttributeError):
+                    static_4445.append([v])
+            if static_4445:
+                _sheets_retry(ws.update,
+                              f"{special_col_tmpl}44:{special_col_tmpl}45",
+                              static_4445,
+                              value_input_option="RAW")
 
         except Exception as _e:
             failed_sheets.append(f"{sh_title}: {_e}")
